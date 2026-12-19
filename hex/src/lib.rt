@@ -1,0 +1,112 @@
+// Copyright 2026 The hex-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Hexadecimal text, with the interface of the Rust crate `hex`.
+//!
+//! `specs/Lib.antt` says what the text of some bytes is, and what a text decodes to or why it doesn't. The contracts
+//! say that each function here gives exactly that, and `specs/Lemmas.antt` has what follows for callers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod read;
+mod write;
+
+use std::fmt;
+
+/// Why a text can't be decoded, or a slice can't be filled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FromHexError {
+    /// A character that isn't a digit, and its place. The character is that of a single byte, so for a text with
+    /// others than ASCII it is the first byte of one.
+    InvalidHexCharacter { c: char, index: usize },
+    /// The text has an odd number of characters.
+    OddLength,
+    /// The text isn't twice as long as the bytes' slice.
+    InvalidStringLength,
+}
+
+impl fmt::Display for FromHexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            FromHexError::InvalidHexCharacter { c, index } => {
+                write!(f, "Invalid character {:?} at position {}", c, index)
+            }
+            FromHexError::OddLength => write!(f, "Odd number of digits"),
+            FromHexError::InvalidStringLength => write!(f, "Invalid string length"),
+        }
+    }
+}
+
+impl std::error::Error for FromHexError {}
+
+/// The bytes as text, in lower case: two digits for each.
+#[inline]
+pub fn encode<T: AsRef<[u8]> + Copy>(data: T) -> String
+    ensures { (bytes : List ℕ) × T-AsSlice.as_ref_gives «data» bytes × (result ≡ specs.digits false bytes) }
+{
+    write::to_string(false, data.as_ref())
+}
+
+/// The same in upper case.
+#[inline]
+pub fn encode_upper<T: AsRef<[u8]> + Copy>(data: T) -> String
+    ensures { (bytes : List ℕ) × T-AsSlice.as_ref_gives «data» bytes × (result ≡ specs.digits true bytes) }
+{
+    write::to_string(true, data.as_ref())
+}
+
+/// Writes the text in lower case to `output`, which has to be exactly twice as long as the input.
+#[inline]
+pub fn encode_to_slice<T: AsRef<[u8]> + Copy>(input: T, output: &mut [u8]) -> Result<(), FromHexError>
+    ensures {
+        (bytes : List ℕ) × T-AsSlice.as_ref_gives input bytes
+        × cond (eqb (2 * length bytes) (length output.old))
+            ((result ≡ Ok tt) × (output.new ≡ specs.digits false bytes))
+            ((result ≡ Err types.InvalidStringLength) × (output.new ≡ output.old))
+    }
+{
+    let bytes = input.as_ref();
+    if output.len() % 2 != 0 || bytes.len() != output.len() / 2 {
+        return Err(FromHexError::InvalidStringLength);
+    }
+    write::digits(false, bytes, output);
+    Ok(())
+}
+
+/// The bytes that a text stands for. Its digits can be in either case, and also in both.
+#[inline]
+pub fn decode<T: AsRef<[u8]> + Copy>(data: T) -> Result<Vec<u8>, FromHexError>
+    ensures { (text : List ℕ) × T-AsSlice.as_ref_gives «data» text × (result ≡ specs.decode text) }
+{
+    read::to_vec(data.as_ref())
+}
+
+/// Writes the bytes to `out`, which has to be exactly half as long as the text.
+///
+/// If the length is wrong, then `out` stays as it was. If a character isn't a digit, then the bytes before it are
+/// written.
+#[inline]
+pub fn decode_to_slice<T: AsRef<[u8]> + Copy>(data: T, out: &mut [u8]) -> Result<(), FromHexError>
+    ensures {
+        (text : List ℕ) × T-AsSlice.as_ref_gives «data» text
+        × elim (specs.decode_exactly (length out.old) text) [
+            | Ok bytes ↦ (result ≡ Ok tt) × (out.new ≡ bytes)
+            | Err error ↦ (result ≡ Err error) × (out.new ≡ specs.left_by error text out.old)
+          ]
+    }
+{
+    read::to_slice(data.as_ref(), out)
+}
+
+/// The bytes as an array, which the text has to fill. It stands for the Rust crate's `<[u8; N]>::from_hex`.
+#[inline]
+pub fn decode_to_array<const N: usize, T: AsRef<[u8]> + Copy>(data: T) -> Result<[u8; N], FromHexError>
+    ensures { (text : List ℕ) × T-AsSlice.as_ref_gives «data» text × (result ≡ specs.decode_exactly N text) }
+{
+    let mut out = [0; N];
+    match read::to_slice(data.as_ref(), &mut out) {
+        Ok(()) => Ok(out),
+        Err(error) => Err(error),
+    }
+}

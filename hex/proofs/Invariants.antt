@@ -1,0 +1,39 @@
+-- Copyright 2026 The hex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌-◌, ◌≤◌
+use Rattle.hex.crate.given {𝓁} as asked_for
+from Rattle.hex.specs use bytes, digits, first_bad
+from native.List use drop, length, take
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub write-digits : asked_for.write-digits-given
+write-digits = record {
+  groups = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (now.out.old ≡ digits now.is_upper (take now.i now.bytes.now) ++ drop (2 * now.i) now.args.out.old);
+  groups-measure = λ now. length now.bytes - now.i;
+  bytes = λ now.
+    (now.i ≤ length now.bytes.now)
+    × (now.out.old ≡ digits now.is_upper (take now.i now.bytes.now) ++ drop (2 * now.i) now.args.out.old);
+  bytes-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub read-bytes_of : asked_for.read-bytes_of-given
+read-bytes_of = record {
+  groups = λ now.
+    (now.i ≤ length now.args.out.old)
+    × (first_bad 0 now.text.now ≡ first_bad (2 * now.i) (drop (2 * now.i) now.text.now))
+    × (now.out.old ≡ take now.i (bytes now.text.now) ++ drop now.i now.args.out.old);
+  groups-measure = λ now. length now.out - now.i;
+  pairs = λ now.
+    (now.i ≤ length now.args.out.old)
+    × (first_bad 0 now.text.now ≡ first_bad (2 * now.i) (drop (2 * now.i) now.text.now))
+    × (now.out.old ≡ take now.i (bytes now.text.now) ++ drop now.i now.args.out.old);
+  pairs-measure = λ now. length now.out - now.i;
+}

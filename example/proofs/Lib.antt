@@ -1,0 +1,43 @@
+-- Copyright 2026 The hex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Text.Char use to_ascii_lowercase
+from Rattle.example.crate.needs use tidy-returns-goal
+from Rattle.hex.specs use decode, digits
+from Rattle.hex.specs.Lemmas use encode-decoded
+from Rattle.hex.types use FromHexError
+from RattleGenerated.Prelude use Err, Ok, Result
+from std.Bool use false
+from std.List use List, map
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+-- What `tidy` promises.
+abbrev Tidied : (result : Result (List ℕ) FromHexError) → List ℕ → Result (List ℕ) FromHexError → Type 0
+Tidied result text decoded =
+    elim decoded [ Ok _ ↦ result ≡ Ok (map to_ascii_lowercase text) | Err error ↦ result ≡ Err error ]
+
+pub tidy-returns {𝓁} : tidy-returns-goal {𝓁}
+tidy-returns known =
+    let text = known.args.text.now in
+    let decode_gives = known.decode.ensures.value in
+    let is_decoded : known.decode.result ≡ decode text = decode_gives.2 ∙ ap decode decode_gives.1 in
+    elim known.match-decode.branch [
+      | inl way ↦
+        let list = way.in-Ok.field-0 in
+        let ok : decode text ≡ Ok list = sym is_decoded ∙ way.in-Ok.is in
+        let encode_gives = way.encode.ensures.value in
+        let written : way.encode.result ≡ map to_ascii_lowercase text =
+          encode_gives.2 ∙ ap (digits false) encode_gives.1 ∙ encode-decoded text list ok in
+        subst (Tidied known.match-decode.value text) (sym ok) (way.value-is ∙ ap Ok written)
+      | inr way ↦
+        let bad : decode text ≡ Err way.in-Err.field-0 = sym is_decoded ∙ way.in-Err.is in
+        subst (Tidied known.match-decode.value text) (sym bad) way.value-is
+    ]

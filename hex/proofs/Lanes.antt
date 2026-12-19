@@ -1,0 +1,448 @@
+-- Copyright 2026 The hex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the lanes of a vector hold, as a function of the characters or bytes that were loaded.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Simd use all, in_turn, select_lanes
+from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with
+from Rattle.hex.crate.proofs.Reading use length-bytes
+from Rattle.hex.specs use AreDigits, bytes, digit, digits, table, value
+from Rattle.hex.specs.Lemmas use AreBytes, length-digits
+from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-bit_or
+from native.Bool use eqb, ltb
+from native.List use
+    ext_get_or, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-append_right, get_or-map_of_lt,
+    length, length-append, length-map, length-zip_with, replicate
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, map, zip_with, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Every operation is a function of one lane
+
+pub against : {A B C : Type 0} (f : A → B → C) (group : List A) (n : ℕ) (b : B) → length group ≡ n
+    → zip_with f group (replicate n b) ≡ map (λ x. f x b) group
+unfolding replicate zip_with
+against f [] zero b _ = refl
+against f [] (suc n) b size = absurd omega
+against f (x ∷ group) zero b size = absurd omega
+against f (x ∷ group) (suc n) b size = ap (λ it. f x b ∷ it) (against f group n b omega)
+
+pub of_map : {A B C : Type 0} (g : B → C) (f : A → B) (group : List A) → map g (map f group) ≡ map (λ x. g (f x)) group
+of_map g f [] = refl
+of_map g f (x ∷ group) = ap (λ it. g (f x) ∷ it) (of_map g f group)
+
+pub either_of : {A : Type 0} (f g : A → Bool) (group : List A)
+    → zip_with (λ x y. x || y) (map f group) (map g group) ≡ map (λ x. f x || g x) group
+unfolding zip_with
+either_of f g [] = refl
+either_of f g (x ∷ group) = ap (λ it. (f x || g x) ∷ it) (either_of f g group)
+
+pub chosen : {A : Type 0} (p : A → Bool) (f g : A → ℕ) (group : List A)
+    → select_lanes (map p group) (map f group) (map g group) ≡ map (λ x. cond (p x) (f x) (g x)) group
+unfolding select_lanes
+chosen p f g [] = refl
+chosen p f g (x ∷ group) = ap (λ it. cond (p x) (f x) (g x) ∷ it) (chosen p f g group)
+
+-- One more operation, with the same number in each lane on its right.
+pub then_lanes : {C : Type 0} (op : ℕ → ℕ → C) (f : ℕ → ℕ) (group before other : List ℕ) (after : List C) (n b : ℕ)
+    → length group ≡ n
+    → before ≡ map f group
+    → other ≡ replicate n b
+    → after ≡ zip_with op before other
+    → after ≡ map (λ x. op (f x) b) group
+then_lanes op f group before other after n b size is_before is_other is_after =
+    is_after
+    ∙ ap (zip_with op before) is_other
+    ∙ against op before n b (ap length is_before ∙ length-map group f ∙ size)
+    ∙ ap (map (λ x. op x b)) is_before
+    ∙ of_map (λ x. op x b) f group
+
+pub same_lanes : (group : List ℕ) → group ≡ map (λ x. x) group
+same_lanes [] = refl
+same_lanes (x ∷ group) = ap (λ it. x ∷ it) (same_lanes group)
+
+pub all_bytes : (group : List ℕ) → ((i : ℕ) → i < length group → get_or group i 0 < 256) → AreBytes group
+all_bytes [] _ = tt
+all_bytes (x ∷ group) each = (each 0 omega, all_bytes group (λ i below. each (suc i) omega))
+
+-- ---- Writing
+
+-- The vector that looks up digits has them in order.
+check_table : (u : Bool) → ℕ → Bool
+check_table u zero = true
+check_table u (suc n) = eqb (get_or (table u) n 0) (digit u n) && check_table u n
+
+table_holds : (u : Bool) → check_table u 16 ≡ true
+unfolding check_table digit
+table_holds true = refl
+table_holds false = refl
+
+looked : (u : Bool) (n v : ℕ) → check_table u n ≡ true → v < n → get_or (table u) v 0 ≡ digit u v
+unfolding check_table
+looked u zero v _ below = absurd omega
+looked u (suc n) v fine below =
+    let cases : (v ≡ n) ⊎ (v < n) = omega in
+    elim cases [
+      | inl same ↦ rw same (grind_qf only fine)
+      | inr less ↦ looked u n v (grind_qf only fine) less
+    ]
+
+pub look_up : (u : Bool) (v : ℕ) → v < 16 → get_or (table u) v 0 ≡ digit u v
+look_up u v small = looked u 16 v (table_holds u) small
+
+pub from_table : (u : Bool) (v found : ℕ) → v < 16 → get_elem? (table u) v ≡ some found → found ≡ digit u v
+from_table u v found small at =
+    let inside : v < length (table u) = omega (length-table u) in
+    let same : some (get_or (table u) v 0) ≡ some found = sym (get_elem?-eq-get_or (table u) 0 inside) ∙ at in
+    let same' : get_or (table u) v 0 ≡ found = cc only same in
+    sym same' ∙ look_up u v small
+  where
+    length-table : (u : Bool) → length (table u) ≡ 16
+    length-table true = refl
+    length-table false = refl
+
+digits-at : (u : Bool) (list : List ℕ) (i : ℕ) → i < 2 * length list
+    → get_or (digits u list) i 0
+      ≡ cond (eqb (i % 2) 0) (digit u (get_or list (i / 2) 0 / 16)) (digit u (get_or list (i / 2) 0 % 16))
+digits-at u [] i below = absurd omega
+digits-at u (byte ∷ list) zero _ = refl
+digits-at u (byte ∷ list) (suc zero) _ = refl
+digits-at u (byte ∷ list) (suc (suc i)) below =
+    let half : suc (suc i) / 2 ≡ suc (i / 2) = omega in
+    let parity : suc (suc i) % 2 ≡ i % 2 = omega in
+    rw (half, parity) (digits-at u list i omega)
+
+picked : (lanes source : List ℕ) (i j : ℕ)
+    → i < length lanes
+    → j < length source
+    → get_elem? lanes i ≡ get_elem? source j
+    → get_or lanes i 0 ≡ get_or source j 0
+picked lanes source i j below below' same =
+    let equal : some (get_or lanes i 0) ≡ some (get_or source j 0) =
+      sym (get_elem?-eq-get_or lanes 0 below) ∙ same ∙ get_elem?-eq-get_or source 0 below' in
+    cc only equal
+
+-- A lane of the two vectors of digits, where it goes.
+turned : (high low : List ℕ) (i : ℕ) → length high ≡ 16 → length low ≡ 16 → i < 32
+    → get_or (high ++ low) (in_turn 16 i) 0 ≡ cond (eqb (i % 2) 0) (get_or high (i / 2) 0) (get_or low (i / 2) 0)
+turned high low i size_high size_low below = go (eqb (i % 2) 0)
+  where
+    go : (b : Bool) → get_or (high ++ low) (cond b (i / 2) (16 + i / 2)) 0
+        ≡ cond b (get_or high (i / 2) 0) (get_or low (i / 2) 0)
+    go true = get_or-append high low 0 (i / 2) omega
+    go false =
+        get_or-append_right high low 0 (16 + i / 2) omega
+        ∙ ap (λ n. get_or low n 0) (let it : 16 + i / 2 - length high ≡ i / 2 = omega in it)
+
+turn_fits : (i : ℕ) → i < 32 → in_turn 16 i < 32
+turn_fits i below = go (eqb (i % 2) 0)
+  where
+    go : (b : Bool) → cond b (i / 2) (16 + i / 2) < 32
+    go true = omega
+    go false = omega
+
+woven : (high low front back : List ℕ) (i : ℕ)
+    → length high ≡ 16
+    → length low ≡ 16
+    → length front ≡ 16
+    → length back ≡ 16
+    → ((j : ℕ) → j < 16 → get_elem? front j ≡ get_elem? (high ++ low) (in_turn 16 j))
+    → ((j : ℕ) → j < 16 → get_elem? back j ≡ get_elem? (high ++ low) (in_turn 16 (16 + j)))
+    → i < 32
+    → get_or (front ++ back) i 0 ≡ cond (eqb (i % 2) 0) (get_or high (i / 2) 0) (get_or low (i / 2) 0)
+woven high low front back i size_high size_low size_front size_back first second below =
+    let whole : length (high ++ low) ≡ 32 = omega (length-append high low, size_high, size_low) in
+    let cases : (i < 16) ⊎ (16 ≤ i) = omega in
+    elim cases [
+      | inl early ↦
+        get_or-append front back 0 i (omega (size_front, early))
+        ∙ picked front (high ++ low) i (in_turn 16 i) (omega (size_front, early))
+            (omega (whole, turn_fits i below)) (first i early)
+        ∙ turned high low i size_high size_low below
+      | inr late ↦
+        let place : i - length front ≡ i - 16 = omega in
+        let again : 16 + (i - 16) ≡ i = omega in
+        get_or-append_right front back 0 i (omega (size_front, late))
+        ∙ ap (λ n. get_or back n 0) place
+        ∙ picked back (high ++ low) (i - 16) (in_turn 16 (16 + (i - 16))) (omega (size_back, below, late))
+            (omega (whole, turn_fits (16 + (i - 16)) omega)) (second (i - 16) (omega (below, late)))
+        ∙ ap (λ n. get_or (high ++ low) (in_turn 16 n) 0) again
+        ∙ turned high low i size_high size_low below
+    ]
+
+-- The two vectors that are written have the digits of the 16 bytes.
+pub written : (u : Bool) (group high low front back : List ℕ)
+    → length group ≡ 16
+    → ((i : ℕ) → i < 16 → get_or group i 0 < 256)
+    → high ≡ map (λ x. get_or (table u) (x / 2 ^ (4 % 8)) 0) group
+    → low ≡ map (λ x. get_or (table u) (bit_and x 15) 0) group
+    → length front ≡ 16
+    → length back ≡ 16
+    → ((j : ℕ) → j < 16 → get_elem? front j ≡ get_elem? (high ++ low) (in_turn 16 j))
+    → ((j : ℕ) → j < 16 → get_elem? back j ≡ get_elem? (high ++ low) (in_turn 16 (16 + j)))
+    → front ++ back ≡ digits u group
+written u group high low front back size small is_high is_low size_front size_back first second =
+    let size_high : length high ≡ 16 = ap length is_high ∙ length-map group _ ∙ size in
+    let size_low : length low ≡ 16 = ap length is_low ∙ length-map group _ ∙ size in
+    let whole : length (front ++ back) ≡ 32 = omega (length-append front back, size_front, size_back) in
+    ext_get_or 0 (front ++ back) (digits u group) (omega (whole, length-digits u group, size)) λ i inside.
+      let below : i < 32 = omega (whole, inside) in
+      let half : i / 2 < length group = omega (below, size) in
+      let byte = get_or group (i / 2) 0 in
+      let fits : byte < 256 = small (i / 2) (omega below) in
+      let its_high : get_or high (i / 2) 0 ≡ digit u (byte / 16) =
+        ap (λ it. get_or it (i / 2) 0) is_high
+        ∙ get_or-map_of_lt group 0 0 (i / 2) (λ x. get_or (table u) (x / 2 ^ (4 % 8)) 0) half
+        ∙ look_up u (byte / 16) (omega fits) in
+      let its_low : get_or low (i / 2) 0 ≡ digit u (byte % 16) =
+        ap (λ it. get_or it (i / 2) 0) is_low
+        ∙ get_or-map_of_lt group 0 0 (i / 2) (λ x. get_or (table u) (bit_and x 15) 0) half
+        ∙ ap (λ v. get_or (table u) v 0) (bit_and-two-pow-sub-one 4 byte)
+        ∙ look_up u (byte % 16) omega in
+      woven high low front back i size_high size_low size_front size_back first second below
+      ∙ (λ j. cond (eqb (i % 2) 0) (its_high j) (its_low j))
+      ∙ sym (digits-at u group i (omega (below, size)))
+
+pub looked_up : (op : ℕ → ℕ → ℕ) (u : Bool) (known_table group other places : List ℕ) (b : ℕ)
+    → known_table ≡ table u
+    → length group ≡ 16
+    → other ≡ replicate 16 b
+    → places ≡ zip_with op group other
+    → map (λ i. get_or known_table i 0) places ≡ map (λ x. get_or (table u) (op x b) 0) group
+looked_up op u known_table group other places b is_table size is_other is_places =
+    (λ j. map (λ i. get_or (is_table j) i 0)
+      (then_lanes op (λ x. x) group group other places 16 b size (same_lanes group) is_other is_places j))
+    ∙ of_map (λ i. get_or (table u) i 0) (λ x. op x b) group
+
+-- ---- Reading
+
+-- A character's lanes: whether it is a digit, and what it stands for then. The proof checker tries all 256.
+abbrev pub number : ℕ → ℕ
+number x = (x + 2 ^ 8 - 48) % 2 ^ 8
+
+abbrev pub letter : ℕ → ℕ
+letter x = (bit_or x 32 + 2 ^ 8 - 97) % 2 ^ 8
+
+abbrev pub is_digit : ℕ → Bool
+is_digit x = ltb (number x) 10 || ltb (letter x) 6
+
+abbrev pub stands_for : ℕ → ℕ
+stands_for x = cond (ltb (number x) 10) (number x) ((letter x + 10) % 2 ^ 8)
+
+check_value : ℕ → Bool
+check_value zero = true
+check_value (suc n) = cond (is_digit n) (ltb (value n) 16 && eqb (stands_for n) (value n)) true && check_value n
+
+values_hold : check_value 256 ≡ true
+unfolding check_value value
+values_hold = refl
+
+valued : (n x : ℕ) → check_value n ≡ true → x < n → is_digit x ≡ true
+    → (ltb (value x) 16 ≡ true) × (eqb (stands_for x) (value x) ≡ true)
+unfolding check_value
+valued zero x _ below _ = absurd omega
+valued (suc n) x fine below good =
+    let cases : (x ≡ n) ⊎ (x < n) = omega in
+    elim cases [
+      | inl same ↦
+        let here : cond (is_digit n) (ltb (value n) 16 && eqb (stands_for n) (value n)) true ≡ true =
+          first_holds _ (check_value n) fine in
+        let this : (ltb (value n) 16 && eqb (stands_for n) (value n)) ≡ true =
+          sym (ap (λ b. cond b (ltb (value n) 16 && eqb (stands_for n) (value n)) true)
+            (ap is_digit (sym same) ∙ good)) ∙ here in
+        rw same (first_holds _ _ this, second_holds _ _ this)
+      | inr less ↦ valued n x (second_holds _ _ fine) less good
+    ]
+  where
+    first_holds : (a b : Bool) → (a && b) ≡ true → a ≡ true
+    first_holds true b _ = refl
+    first_holds false b clash = absurd (cc only clash)
+    second_holds : (a b : Bool) → (a && b) ≡ true → b ≡ true
+    second_holds true b both = both
+    second_holds false b clash = absurd (cc only clash)
+
+pub lane_is : (x : ℕ) → x < 256 → is_digit x ≡ true → (value x < 16) × (stands_for x ≡ value x)
+lane_is x small good =
+    let it : (ltb (value x) 16 ≡ true) × (eqb (stands_for x) (value x) ≡ true) =
+      valued 256 x values_hold small good in
+    (grind only (it.0), grind only (it.1))
+
+pub all_good : (group : List ℕ) → AreBytes group → all (map is_digit group) ≡ true
+    → AreDigits group × (map stands_for group ≡ map value group)
+all_good [] _ _ = (tt, refl)
+all_good (x ∷ group) small good =
+    let both : (is_digit x ≡ true) × (all (map is_digit group) ≡ true) = split (is_digit x) _ good in
+    let here : (value x < 16) × (stands_for x ≡ value x) = lane_is x (small.0) (both.0) in
+    let others : AreDigits group × (map stands_for group ≡ map value group) = all_good group small.1 both.1 in
+    ((here.0, others.0), λ j. here.1 j ∷ others.1 j)
+  where
+    split : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+    split true b holds = (refl, holds)
+    split false b clash = absurd (cc only clash)
+
+-- ---- Pairs of values
+
+evens : ℕ → ℕ → List ℕ
+evens zero start = []
+evens (suc n) start = start ∷ evens n (2 + start)
+
+evens-at : (n start i : ℕ) → i < n → get_or (evens n start) i 0 ≡ 2 * i + start
+unfolding evens
+evens-at zero start i below = absurd omega
+evens-at (suc n) start zero below = omega
+evens-at (suc n) start (suc i) below = evens-at n (2 + start) i omega ∙ omega
+
+abbrev pub first_of_pairs : List ℕ
+first_of_pairs = [ 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30 ]
+
+abbrev pub second_of_pairs : List ℕ
+second_of_pairs = [ 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31 ]
+
+listed_evens : (i : ℕ) → i < 16 → get_or first_of_pairs i 0 ≡ 2 * i + 0
+unfolding evens
+listed_evens i below = evens-at 16 0 i below
+
+listed_odds : (i : ℕ) → i < 16 → get_or second_of_pairs i 0 ≡ 2 * i + 1
+unfolding evens
+listed_odds i below = evens-at 16 1 i below
+
+bytes-at : (list : List ℕ) (i k n : ℕ) → length list ≡ 2 * n → i < n → k ≡ 2 * i
+    → get_or (bytes list) i 0 ≡ value (get_or list k 0) * 16 + value (get_or list (suc k) 0)
+bytes-at [] i k n size below twice = absurd omega
+bytes-at (x ∷ []) i k n size below twice = absurd omega
+bytes-at (x ∷ y ∷ list) zero zero n size below twice = refl
+bytes-at (x ∷ y ∷ list) zero (suc k) n size below twice = absurd omega
+bytes-at (x ∷ y ∷ list) (suc i) zero n size below twice = absurd omega
+bytes-at (x ∷ y ∷ list) (suc i) (suc zero) n size below twice = absurd omega
+bytes-at (x ∷ y ∷ list) (suc i) (suc (suc k)) zero size below twice = absurd omega
+bytes-at (x ∷ y ∷ list) (suc i) (suc (suc k)) (suc n) size below twice = bytes-at list i k n omega omega omega
+
+digits_small : (group : List ℕ) (i : ℕ) → AreDigits group → i < length group → value (get_or group i 0) < 16
+digits_small [] i _ below = absurd omega
+digits_small (x ∷ group) zero fine _ = fine.0
+digits_small (x ∷ group) (suc i) fine below = digits_small group i fine.1 omega
+
+-- Where a value is taken from.
+taken : (group values places : List ℕ) (start i : ℕ)
+    → length group ≡ 32
+    → values ≡ map value group
+    → length places ≡ 16
+    → get_or places i 0 ≡ 2 * i + start
+    → start < 2
+    → i < 16
+    → get_or (map (λ j. get_or (values ++ values) j 0) places) i 0 ≡ value (get_or group (2 * i + start) 0)
+taken group values places start i size is_values many place small below =
+    let size_values : length values ≡ 32 = ap length is_values ∙ length-map group value ∙ size in
+    get_or-map_of_lt places 0 0 i (λ j. get_or (values ++ values) j 0) (omega (many, below))
+    ∙ ap (λ j. get_or (values ++ values) j 0) place
+    ∙ get_or-append values values 0 (2 * i + start) (omega (size_values, below, small))
+    ∙ ap (λ it. get_or it (2 * i + start) 0) is_values
+    ∙ get_or-map_of_lt group 0 0 (2 * i + start) value (omega (size, below, small))
+
+in_one_byte : (a b : ℕ) → a < 16 → b < 16 → bit_or (a * 2 ^ (4 % 8) % 2 ^ 8) b ≡ a * 16 + b
+in_one_byte a b small small' =
+    let fits : a * 2 ^ (4 % 8) % 2 ^ 8 ≡ a * 2 ^ 4 = omega in
+    ap (λ n. bit_or n b) fits ∙ mul-two-pow-bit_or 4 a b small'
+
+-- The vector that is written has the bytes of the 32 characters.
+pub paired : (group values high low result : List ℕ)
+    → length group ≡ 32
+    → AreDigits group
+    → values ≡ map value group
+    → high ≡ map (λ i. get_or (values ++ values) i 0) first_of_pairs
+    → low ≡ map (λ i. get_or (values ++ values) i 0) second_of_pairs
+    → result ≡ zip_with bit_or (zip_with (λ x y. x * 2 ^ (y % 8) % 2 ^ 8) high (replicate 16 4)) low
+    → result ≡ bytes group
+paired group values high low result size fine is_values is_high is_low is_result =
+    let size_high : length high ≡ 16 = ap length is_high in
+    let size_low : length low ≡ 16 = ap length is_low in
+    let shifted = zip_with (λ x y. x * 2 ^ (y % 8) % 2 ^ 8) high (replicate 16 4) in
+    let is_shifted : shifted ≡ map (λ x. x * 2 ^ (4 % 8) % 2 ^ 8) high =
+      against (λ x y. x * 2 ^ (y % 8) % 2 ^ 8) high 16 4 size_high in
+    let size_shifted : length shifted ≡ 16 = ap length is_shifted ∙ length-map high _ ∙ size_high in
+    let size_result : length result ≡ 16 =
+      omega (ap length is_result, length-zip_with bit_or shifted low, size_shifted, size_low) in
+    ext_get_or 0 result (bytes group) (size_result ∙ sym (length-bytes 16 group size)) λ i inside.
+      let below : i < 16 = omega (inside, size_result) in
+      let one : get_or high i 0 ≡ value (get_or group (2 * i) 0) =
+        ap (λ it. get_or it i 0) is_high
+        ∙ taken group values first_of_pairs 0 i size is_values refl (listed_evens i below) omega below
+        ∙ ap (λ n. value (get_or group n 0)) omega in
+      let two : get_or low i 0 ≡ value (get_or group (suc (2 * i)) 0) =
+        ap (λ it. get_or it i 0) is_low
+        ∙ taken group values second_of_pairs 1 i size is_values refl (listed_odds i below) omega below
+        ∙ ap (λ n. value (get_or group n 0)) omega in
+      ap (λ it. get_or it i 0) is_result
+      ∙ get_or-zip_with bit_or shifted low i 0 0 0 (omega (size_shifted, below)) (omega (size_low, below))
+      ∙ ap (λ x. bit_or x (get_or low i 0))
+          (ap (λ it. get_or it i 0) is_shifted
+            ∙ get_or-map_of_lt high 0 0 i (λ x. x * 2 ^ (4 % 8) % 2 ^ 8) (omega (size_high, below))
+            ∙ ap (λ x. x * 2 ^ (4 % 8) % 2 ^ 8) one)
+      ∙ ap (bit_or (value (get_or group (2 * i) 0) * 2 ^ (4 % 8) % 2 ^ 8)) two
+      ∙ in_one_byte (value (get_or group (2 * i) 0)) (value (get_or group (suc (2 * i)) 0))
+          (digits_small group (2 * i) fine (omega (size, below)))
+          (digits_small group (suc (2 * i)) fine (omega (size, below)))
+      ∙ sym (bytes-at group i (2 * i) 16 size below refl)
+
+-- All steps together, from the 32 characters to the 16 bytes.
+pub read_group : (group n48 number' n32 lowered n97 letter' n10 n6 m10 more values high low n4 raised result : List ℕ)
+    (are_numbers are_letters are_digits : List Bool)
+    → length group ≡ 32
+    → ((i : ℕ) → i < 32 → get_or group i 0 < 256)
+    → n48 ≡ replicate 32 48
+    → number' ≡ zip_with (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) group n48
+    → n32 ≡ replicate 32 32
+    → lowered ≡ zip_with bit_or group n32
+    → n97 ≡ replicate 32 97
+    → letter' ≡ zip_with (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) lowered n97
+    → n10 ≡ replicate 32 10
+    → are_numbers ≡ zip_with ltb number' n10
+    → n6 ≡ replicate 32 6
+    → are_letters ≡ zip_with ltb letter' n6
+    → are_digits ≡ zip_with (λ x y. x || y) are_numbers are_letters
+    → true ≡ all are_digits
+    → m10 ≡ replicate 32 10
+    → more ≡ zip_with (λ x y. (x + y) % 2 ^ 8) letter' m10
+    → values ≡ select_lanes are_numbers number' more
+    → high ≡ map (λ i. get_or (values ++ values) i 0) first_of_pairs
+    → low ≡ map (λ i. get_or (values ++ values) i 0) second_of_pairs
+    → n4 ≡ replicate 16 4
+    → raised ≡ zip_with (λ x y. x * 2 ^ (y % 8) % 2 ^ 8) high n4
+    → result ≡ zip_with bit_or raised low
+    → AreDigits group × (result ≡ bytes group)
+read_group group n48 number' n32 lowered n97 letter' n10 n6 m10 more values high low n4 raised result are_numbers
+  are_letters are_digits size small is48 is_number is32 is_lowered is97 is_letter is10 is_numbers is6 is_letters
+  is_digits good is10' is_more is_values is_high is_low is4 is_raised is_result =
+    let numbers : number' ≡ map number group =
+      then_lanes (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) (λ x. x) group group n48 number' 32 48 size (same_lanes group)
+        is48 is_number in
+    let lower : lowered ≡ map (λ x. bit_or x 32) group =
+      then_lanes bit_or (λ x. x) group group n32 lowered 32 32 size (same_lanes group) is32 is_lowered in
+    let letters : letter' ≡ map letter group =
+      then_lanes (λ x y. (x + 2 ^ 8 - y) % 2 ^ 8) (λ x. bit_or x 32) group lowered n97 letter' 32 97 size lower
+        is97 is_letter in
+    let are_numbers' : are_numbers ≡ map (λ x. ltb (number x) 10) group =
+      then_lanes ltb number group number' n10 are_numbers 32 10 size numbers is10 is_numbers in
+    let are_letters' : are_letters ≡ map (λ x. ltb (letter x) 6) group =
+      then_lanes ltb letter group letter' n6 are_letters 32 6 size letters is6 is_letters in
+    let are_digits' : are_digits ≡ map is_digit group =
+      is_digits
+      ∙ (λ j. zip_with (λ x y. x || y) (are_numbers' j) (are_letters' j))
+      ∙ either_of (λ x. ltb (number x) 10) (λ x. ltb (letter x) 6) group in
+    let more' : more ≡ map (λ x. (letter x + 10) % 2 ^ 8) group =
+      then_lanes (λ x y. (x + y) % 2 ^ 8) letter group letter' m10 more 32 10 size letters is10' is_more in
+    let values' : values ≡ map stands_for group =
+      is_values
+      ∙ (λ j. select_lanes (are_numbers' j) (numbers j) (more' j))
+      ∙ chosen (λ x. ltb (number x) 10) number (λ x. (letter x + 10) % 2 ^ 8) group in
+    let fine : AreDigits group × (map stands_for group ≡ map value group) =
+      all_good group (all_bytes group (λ i below. small i (omega (below, size))))
+        (sym (ap all are_digits') ∙ sym good) in
+      (fine.0,
+      paired group values high low result size fine.0 (values' ∙ fine.1) is_high is_low
+        (is_result
+          ∙ ap (λ it. zip_with bit_or it low)
+              (is_raised ∙ ap (zip_with (λ x y. x * 2 ^ (y % 8) % 2 ^ 8) high) is4)))

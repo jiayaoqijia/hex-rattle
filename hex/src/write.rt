@@ -1,0 +1,50 @@
+// Copyright 2026 The hex-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writing digits, for 16 bytes at a time.
+
+use core::simd::prelude::*;
+
+const LOWER: [u8; 16] = *b"0123456789abcdef";
+const UPPER: [u8; 16] = *b"0123456789ABCDEF";
+
+pub(crate) fn to_string(is_upper: bool, bytes: &[u8]) -> String
+    ensures { result ≡ specs.digits is_upper bytes.now }
+{
+    let mut text: Vec<u8> = vec![0; bytes.len() * 2];
+    digits(is_upper, bytes, text.as_mut_slice());
+    unsafe { String::from_utf8_unchecked(text) }
+}
+
+/// Writes the digits of the bytes to `out`, which has room for exactly those.
+pub(crate) fn digits(is_upper: bool, bytes: &[u8], out: &mut [u8])
+    requires { length out.old ≡ 2 * length bytes.now }
+    ensures { out.new ≡ specs.digits is_upper bytes.now }
+{
+    let table = if is_upper { UPPER } else { LOWER };
+    let lanes = u8x16::from_array(table);
+    let mut i = 0;
+    'groups: while bytes.len() - i >= 16 {
+        let (front, back) = digits_of(is_upper, lanes, u8x16::from_slice(bytes.split_at(i).1));
+        front.copy_to_slice(out.split_at_mut(2 * i).1);
+        back.copy_to_slice(out.split_at_mut(2 * i + 16).1);
+        i += 16;
+    }
+    'bytes: while i < bytes.len() {
+        let byte = bytes[i];
+        out[2 * i] = table[(byte >> 4) as usize];
+        out[2 * i + 1] = table[(byte & 15) as usize];
+        i += 1;
+    }
+}
+
+/// The digits of 16 bytes, in two halves. `table` has the digits in order.
+#[inline(always)]
+fn digits_of(is_upper: bool, table: u8x16, group: u8x16) -> (u8x16, u8x16)
+    requires { table ≡ specs.table is_upper }
+    ensures { result.0 ++ result.1 ≡ specs.digits is_upper group }
+{
+    let high = table.swizzle_dyn(group >> u8x16::splat(4));
+    let low = table.swizzle_dyn(group & u8x16::splat(15));
+    high.interleave(low)
+}

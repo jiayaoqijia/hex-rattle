@@ -1,0 +1,115 @@
+// Copyright 2026 The hex-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Reading digits, 32 at a time.
+
+use crate::FromHexError;
+use core::simd::prelude::*;
+
+/// What each character stands for, or 16 if it isn't a digit.
+const VALUES: [u8; 256] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+     0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 16, 16, 16, 16, 16, 16,
+    16, 10, 11, 12, 13, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 10, 11, 12, 13, 14, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+];
+
+pub(crate) fn to_vec(text: &[u8]) -> Result<Vec<u8>, FromHexError>
+    ensures { result ≡ specs.decode text.now }
+{
+    if text.len() % 2 != 0 {
+        return Err(FromHexError::OddLength);
+    }
+    let mut bytes = vec![0; text.len() / 2];
+    match bytes_of(text, bytes.as_mut_slice()) {
+        Ok(()) => Ok(bytes),
+        Err(error) => Err(error),
+    }
+}
+
+#[inline]
+pub(crate) fn to_slice(text: &[u8], out: &mut [u8]) -> Result<(), FromHexError>
+    ensures {
+        elim (specs.decode_exactly (length out.old) text.now) [
+          | Ok bytes ↦ (result ≡ Ok tt) × (out.new ≡ bytes)
+          | Err error ↦ (result ≡ Err error) × (out.new ≡ specs.left_by error text.now out.old)
+        ]
+    }
+{
+    if text.len() % 2 != 0 {
+        return Err(FromHexError::OddLength);
+    }
+    if text.len() / 2 != out.len() {
+        return Err(FromHexError::InvalidStringLength);
+    }
+    bytes_of(text, out)
+}
+
+#[inline(always)]
+fn value(c: u8) -> u8
+    ensures { result ≡ specs.value c }
+{
+    VALUES[c as usize]
+}
+
+/// Writes the bytes to `out`, which has room for exactly those.
+fn bytes_of(text: &[u8], out: &mut [u8]) -> Result<(), FromHexError>
+    requires { length text.now ≡ 2 * length out.old }
+    ensures {
+        elim (specs.read text.now) [
+          | Ok bytes ↦ (result ≡ Ok tt) × (out.new ≡ bytes)
+          | Err error ↦ (result ≡ Err error) × (out.new ≡ specs.left_by error text.now out.old)
+        ]
+    }
+{
+    let mut i = 0;
+    'groups: while out.len() - i >= 16 {
+        let Some(group) = bytes_of_group(u8x32::from_slice(text.split_at(2 * i).1)) else { break };
+        group.copy_to_slice(out.split_at_mut(i).1);
+        i += 16;
+    }
+    // A group with a bad character is read again here, which finds the first one.
+    'pairs: while i < out.len() {
+        let (c, d) = (text[2 * i], text[2 * i + 1]);
+        let (high, low) = (value(c), value(d));
+        if high > 15 {
+            return Err(FromHexError::InvalidHexCharacter { c: c as char, index: 2 * i });
+        }
+        if low > 15 {
+            return Err(FromHexError::InvalidHexCharacter { c: d as char, index: 2 * i + 1 });
+        }
+        out[i] = high << 4 | low;
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The bytes of 32 digits, or nothing if one of them isn't a digit.
+#[inline(always)]
+fn bytes_of_group(group: u8x32) -> Option<u8x16>
+    ensures { elim result [ Some bytes ↦ specs.AreDigits group × (bytes ≡ specs.bytes group) | None ↦ ⊤ ] }
+{
+    let number = group - u8x32::splat(48);
+    let letter = (group | u8x32::splat(32)) - u8x32::splat(97);
+    let is_number = number.simd_lt(u8x32::splat(10));
+    let is_letter = letter.simd_lt(u8x32::splat(6));
+    if !(is_number | is_letter).all() {
+        return None;
+    }
+    let values = is_number.select(number, letter + u8x32::splat(10));
+    let high: u8x16 = values.swizzle([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]);
+    let low: u8x16 = values.swizzle([1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31]);
+    Some(high << u8x16::splat(4) | low)
+}

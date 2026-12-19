@@ -1,0 +1,51 @@
+// Copyright 2026 The hex-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Reads and writes hexadecimal text, and proves something about a function that does.
+
+#![targets("x86_64-linux")]
+
+use hex::FromHexError;
+
+ghost { from Rattle.core.specs.Text.Char use to_ascii_lowercase };
+ghost { from Rattle.hex.specs use decode };
+ghost { from std.List use map };
+
+/// Brings a hexadecimal text to lower case, by way of its bytes. The contract says that nothing else changes.
+#[total]
+pub fn tidy(text: &str) -> Result<String, FromHexError>
+    ensures {
+        elim (decode text.now) [
+          | Ok _ ↦ result ≡ Ok (map to_ascii_lowercase text.now)
+          | Err error ↦ result ≡ Err error
+        ]
+    }
+{
+    match hex::decode(text) {
+        Ok(bytes) => Ok(hex::encode(&bytes)),
+        Err(error) => Err(error),
+    }
+}
+
+#[unconfined]
+fn main() {
+    assert!(hex::encode("kiwi") == "6b697769");
+    assert!(hex::encode_upper(&[1, 2, 3, 15, 16]) == "0102030F10");
+    assert!(hex::decode("f9B4Ca") == Ok(vec![0xf9, 0xb4, 0xca]));
+
+    assert!(hex::decode("123") == Err(FromHexError::OddLength));
+    assert!(hex::decode("66ag") == Err(FromHexError::InvalidHexCharacter { c: 'g', index: 3 }));
+
+    let mut key = [0; 4];
+    assert!(hex::decode_to_slice("6b697769", &mut key) == Ok(()));
+    assert!(&key == b"kiwi");
+    let same: Result<[u8; 4], FromHexError> = hex::decode_to_array("6b697769");
+    assert!(same == Ok(key));
+
+    for text in ["F9B4CA", "F9B4C", "F9-4CA"] {
+        match tidy(text) {
+            Ok(text) => println!("{}", text),
+            Err(error) => println!("{}: {}", text, error),
+        }
+    }
+}

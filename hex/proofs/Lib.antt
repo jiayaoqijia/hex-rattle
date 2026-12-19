@@ -1,0 +1,169 @@
+-- Copyright 2026 The hex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Examples
+pub mod Lanes
+pub mod Reading
+pub mod Slices
+pub mod Table
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.hex.crate.needs use
+    read-bytes_of-groups-preserved-goal, read-bytes_of-pairs-preserved-goal, read-bytes_of-returns-goal,
+    read-bytes_of-returns-then-high-gt15-goal, read-bytes_of-returns-then-low-gt15-goal,
+    read-bytes_of_group-returns-goal, read-value-returns-goal, write-digits-bytes-preserved-goal,
+    write-digits-groups-preserved-goal, write-digits-returns-goal, write-digits_of-returns-goal,
+    write-to_string-from_utf8_unchecked-requires-goal
+from Rattle.hex.crate.proofs.Lanes use from_table, looked_up, read_group, written
+from Rattle.hex.crate.proofs.Reading use bad-first, bad-second, ends-well, group-read, pair-read
+from Rattle.hex.crate.proofs.Slices use all-written, byte-step, digits-utf8, each_byte, group-step, laid
+use Rattle.hex.crate.proofs.Table as tables
+from native.List use get_elem?, take
+from Prim.Native.Nat use bit_and, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from native.Bits use bit_and-two-pow-sub-one
+from std.Logic use inl, inr
+from Rattle.hex.specs use AreDigits, bytes, table
+from RattleGenerated.Prelude use None, Some, ⊤
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub read-value-returns {𝓁} : read-value-returns-goal {𝓁}
+read-value-returns known = tables.entry_is {𝓁} known.args.c known.element-value.value known.element-value.is
+
+pub read-bytes_of_group-returns {𝓁} : read-bytes_of_group-returns-goal {𝓁}
+read-bytes_of_group-returns known =
+    read_group known.args.group known.splat.result known.sub-number.result known.splat-2.result known.bitor.result
+      known.splat-3.result known.sub-letter.result known.splat-4.result known.splat-5.result known.splat-6.result
+      known.add.result known.select-values.result known.high.result known.low.result known.splat-7.result
+      known.shl.result known.bitor-3.result _ _ _ known.ranges.group-length known.ranges.group-lanes
+      known.splat.ensures.value known.sub-number.ensures.value known.splat-2.ensures.value
+      known.bitor.ensures.value known.splat-3.ensures.value known.sub-letter.ensures.value
+      known.splat-4.ensures.value known.simd_lt-is_number.ensures.value known.splat-5.ensures.value
+      known.simd_lt-is_letter.ensures.value known.bitor-2.ensures.value
+      (sym known.if-not-all.is ∙ known.all.ensures.value) known.splat-6.ensures.value known.add.ensures.value
+      known.select-values.ensures.value known.high.is known.low.is known.splat-7.ensures.value
+      known.shl.ensures.value known.bitor-3.ensures.value
+
+pub read-bytes_of-groups-preserved {𝓁} : read-bytes_of-groups-preserved-goal {𝓁}
+read-bytes_of-groups-preserved known =
+    let found : AreDigits known.from_slice.result × (known.in-Some.field-0 ≡ bytes known.from_slice.result) =
+      subst
+        (λ it. elim it [
+          | Some these ↦ AreDigits known.from_slice.result × (these ≡ bytes known.from_slice.result)
+          | None ↦ ⊤
+        ]) known.in-Some.is known.bytes_of_group-group.ensures.value in
+    group-read known.args.text.now known.groups.out known.borrow-split_at_mut.new known.args.out.old
+      known.in-Some.field-0 known.from_slice.result known.groups.i known.i.result known.i.is known.requires
+      (omega (known.groups-test.is, known.len.ensures.value, known.groups.out-keeps_length)) known.groups.invariant
+      (known.from_slice.ensures.value ∙ ap (take 32) known.split_at.ensures.rest) found
+      known.ranges-group.group-length
+      (laid known.groups.out known.borrow-split_at_mut.new known.split_at_mut.result.0.old
+        known.split_at_mut.result.0.new known.split_at_mut.result.1.old known.split_at_mut.result.1.new
+        known.borrow-copy_to_slice.new known.in-Some.field-0 known.groups.i 16
+        known.split_at_mut.ensures.front known.end-value.0 known.split_at_mut.ensures.rest known.end-value.1.0
+        known.copy_to_slice.ensures.value known.split_at_mut.ensures.writes_back)
+
+pub read-bytes_of-pairs-preserved {𝓁} : read-bytes_of-pairs-preserved-goal {𝓁}
+read-bytes_of-pairs-preserved known =
+    pair-read known.args.text.now known.pairs.out known.args.out.old known.pairs.i known.i.result
+      known.element-text.value known.element-text-2.value known.value.result known.value-2.result known.i.is
+      known.requires
+      (omega (known.pairs-test.is, known.len-2.ensures.value, known.pairs.out-keeps_length,
+        known.groups.out-keeps_length))
+      known.pairs.invariant known.element-text.is known.element-text-2.is known.value.ensures.value
+      known.if-high-gt15.is known.value-2.ensures.value known.if-low-gt15.is
+
+pub read-bytes_of-returns-then-high-gt15 {𝓁} : read-bytes_of-returns-then-high-gt15-goal {𝓁}
+read-bytes_of-returns-then-high-gt15 known =
+    bad-first known.args.text.now known.args.out.new known.args.out.old known.pairs.i known.element-text.value
+      known.element-text-2.value known.value.result
+      (known.pairs.invariant.0, known.pairs.invariant.1, known.end-out ∙ known.pairs.invariant.2)
+      known.element-text.is known.element-text-2.is known.value.ensures.value known.if-high-gt15.is
+
+pub read-bytes_of-returns-then-low-gt15 {𝓁} : read-bytes_of-returns-then-low-gt15-goal {𝓁}
+read-bytes_of-returns-then-low-gt15 known =
+    bad-second known.args.text.now known.args.out.new known.args.out.old known.pairs.i known.element-text.value
+      known.element-text-2.value known.value.result known.value-2.result
+      (known.pairs.invariant.0, known.pairs.invariant.1, known.end-out ∙ known.pairs.invariant.2)
+      known.element-text.is known.element-text-2.is known.value.ensures.value known.if-high-gt15.is
+      known.value-2.ensures.value known.if-low-gt15.is
+
+pub read-bytes_of-returns {𝓁} : read-bytes_of-returns-goal {𝓁}
+read-bytes_of-returns known =
+    ends-well known.args.text.now known.args.out.new known.args.out.old known.pairs.i known.requires
+      (omega (known.pairs-test.is, known.len-2.ensures.value, known.pairs.out-keeps_length,
+        known.groups.out-keeps_length))
+      (known.pairs.invariant.0, known.pairs.invariant.1, known.end-out ∙ known.pairs.invariant.2)
+
+-- ---- Writing
+
+pub write-digits_of-returns {𝓁} : write-digits_of-returns-goal {𝓁}
+write-digits_of-returns known =
+    written known.args.is_upper known.args.group known.swizzle_dyn-high.result known.swizzle_dyn-low.result
+      known.interleave.result.0 known.interleave.result.1 known.ranges.group-length known.ranges.group-lanes
+      (known.swizzle_dyn-high.ensures.value
+        ∙ looked_up (λ x y. x / 2 ^ (y % 8)) known.args.is_upper known.args.table known.args.group
+            known.splat.result known.shr.result 4 known.requires known.ranges.group-length known.splat.ensures.value
+            known.shr.ensures.value)
+      (known.swizzle_dyn-low.ensures.value
+        ∙ looked_up bit_and known.args.is_upper known.args.table known.args.group known.splat-2.result
+            known.bitand.result 15 known.requires known.ranges.group-length known.splat-2.ensures.value
+            known.bitand.ensures.value)
+      known.interleave.range-field-0-length known.interleave.range-field-1-length known.interleave.ensures.low
+      known.interleave.ensures.high
+
+pub write-digits-groups-preserved {𝓁} : write-digits-groups-preserved-goal {𝓁}
+write-digits-groups-preserved known =
+    group-step known.args.is_upper known.args.bytes.now known.groups.out known.borrow-split_at_mut.new
+      known.borrow-split_at_mut-2.new known.args.out.old known.digits_of-front.result.0 known.digits_of-front.result.1
+      known.from_slice.result known.groups.i known.i.result known.i.is
+      (omega (known.groups-test.is, known.len.ensures.value)) known.groups.invariant.1
+      (laid known.groups.out known.borrow-split_at_mut.new known.split_at_mut.result.0.old
+        known.split_at_mut.result.0.new known.split_at_mut.result.1.old known.split_at_mut.result.1.new
+        known.borrow-copy_to_slice.new known.digits_of-front.result.0 (2 * known.groups.i) 16
+        known.split_at_mut.ensures.front known.end-value.0 known.split_at_mut.ensures.rest known.end-value.1.0
+        known.copy_to_slice.ensures.value known.split_at_mut.ensures.writes_back)
+      (laid known.borrow-split_at_mut.new known.borrow-split_at_mut-2.new known.split_at_mut-2.result.0.old
+        known.split_at_mut-2.result.0.new known.split_at_mut-2.result.1.old known.split_at_mut-2.result.1.new
+        known.borrow-copy_to_slice-2.new known.digits_of-front.result.1 (2 * known.groups.i + 16) 16
+        known.split_at_mut-2.ensures.front known.end-value-2.0 known.split_at_mut-2.ensures.rest known.end-value-2.1.0
+        known.copy_to_slice-2.ensures.value known.split_at_mut-2.ensures.writes_back)
+      known.digits_of-front.ensures.value known.digits_of-front.range-field-0-length
+      known.digits_of-front.range-field-1-length
+      (known.from_slice.ensures.value ∙ ap (take 16) known.split_at.ensures.rest)
+
+pub write-digits-bytes-preserved {𝓁} : write-digits-bytes-preserved-goal {𝓁}
+write-digits-bytes-preserved known =
+    let byte = known.element-bytes.value in
+    let u = known.args.is_upper in
+    let is_table : known.if-is_upper.table ≡ table u =
+      elim known.if-is_upper.branch [
+        | inl way ↦ way.table-is ∙ ap table (sym way.if-is_upper.is)
+        | inr way ↦ way.table-is ∙ ap table (sym way.if-is_upper.is)
+      ] in
+      byte-step u known.args.bytes.now known.bytes.out known.args.out.old known.bytes.i known.i.result byte
+        known.element-table.value known.element-table-2.value known.i.is known.requires known.element-bytes.is
+        known.bytes.invariant.1
+        (from_table u (byte / 16) known.element-table.value (omega (known.ranges-byte.byte))
+          (ap (λ it. get_elem? it (byte / 2 ^ 4)) (sym is_table) ∙ known.element-table.is))
+        (from_table u (byte % 16) known.element-table-2.value omega
+          (ap (get_elem? (table u)) (sym (bit_and-two-pow-sub-one 4 byte))
+            ∙ ap (λ it. get_elem? it (bit_and byte 15)) (sym is_table)
+            ∙ known.element-table-2.is))
+
+pub write-digits-returns {𝓁} : write-digits-returns-goal {𝓁}
+write-digits-returns known =
+    known.end-out
+    ∙ all-written known.args.is_upper known.args.bytes.now known.bytes.out known.args.out.old known.bytes.i
+        known.requires (omega (known.bytes-test.is, known.len-2.ensures.value)) known.bytes.invariant.1
+
+pub write-to_string-from_utf8_unchecked-requires {𝓁} : write-to_string-from_utf8_unchecked-requires-goal {𝓁}
+write-to_string-from_utf8_unchecked-requires known =
+    digits-utf8 known.args.is_upper known.args.bytes.now known.borrow-as_mut_slice.new
+      (each_byte known.args.bytes.now known.ranges.bytes-items)
+      (known.as_mut_slice.ensures.after ∙ known.end-value ∙ known.digits.ensures.value)

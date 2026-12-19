@@ -1,0 +1,166 @@
+-- Copyright 2026 The hex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A slice that is filled from its start.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.hex.specs use digit, digits
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, take_next
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.hex.specs.Lemmas use AreBytes, digits-append, length-digits
+from native.List use
+    drop, drop-drop, drop_left, drop_of_length-le, get_elem?, length, length-append, length-drop, length-take_of_le,
+    set, set-eq-take-append-cons-drop, take, take-add, take_left, take_of_length-le
+from std.Bool use Bool, false, true
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `new` has `more` at `n`, where `now` was filled up to there.
+pub put : (done more old now new : List ℕ) (n k : ℕ)
+    → length done ≡ n
+    → length more ≡ k
+    → now ≡ done ++ drop n old
+    → new ≡ take n now ++ (more ++ drop k (drop n now))
+    → new ≡ (done ++ more) ++ drop (n + k) old
+put done more old now new n k size _ is written =
+    let front : take n now ≡ done =
+      ap (take n) is ∙ ap (λ m. take m (done ++ drop n old)) (sym size) ∙ take_left done (drop n old) in
+    let rest : drop n now ≡ drop n old =
+      ap (drop n) is ∙ ap (λ m. drop m (done ++ drop n old)) (sym size) ∙ drop_left done (drop n old) in
+    written
+    ∙ ap (λ it. it ++ (more ++ drop k (drop n now))) front
+    ∙ ap (λ it. done ++ (more ++ drop k it)) rest
+    ∙ ap (λ it. done ++ (more ++ it)) (drop-drop k n old)
+    ∙ sym (append_assoc done more (drop (n + k) old))
+
+pub put-one : (done old now : List ℕ) (x n : ℕ)
+    → length done ≡ n
+    → n < length old
+    → now ≡ done ++ drop n old
+    → set now n x ≡ (done ++ [ x ]) ++ drop (n + 1) old
+put-one done old now x n size fits is =
+    let long : n < length now =
+      rw (is, length-append done (drop n old), length-drop n old, size) omega in
+    let next : suc n ≡ n + 1 = omega in
+    put done [ x ] old now (set now n x) n 1 size refl is
+      (set-eq-take-append-cons-drop now n x long
+        ∙ ap (λ it. take n now ++ x ∷ it)
+            (ap (λ m. drop m now) next ∙ sym (drop-drop 1 n now)))
+
+pub done-size : (u : Bool) (list : List ℕ) (i : ℕ) → i ≤ length list → length (digits u (take i list)) ≡ 2 * i
+done-size u list i fits = length-digits u (take i list) ∙ ap (λ n. 2 * n) (length-take_of_le i list fits)
+
+-- What one more group adds.
+pub digits-more : (u : Bool) (list : List ℕ) (i k : ℕ)
+    → digits u (take (i + k) list) ≡ digits u (take i list) ++ digits u (take k (drop i list))
+digits-more u list i k = ap (digits u) (take-add i k list) ∙ digits-append u (take i list) (take k (drop i list))
+
+-- What a copy to the second half of a cut slice does to the whole.
+pub laid : (now new front front' rest rest' copied more : List ℕ) (n k : ℕ)
+    → front ≡ take n now
+    → front' ≡ front
+    → rest ≡ drop n now
+    → rest' ≡ copied
+    → copied ≡ more ++ drop k rest
+    → new ≡ front' ++ rest'
+    → new ≡ take n now ++ (more ++ drop k (drop n now))
+laid now new front front' rest rest' copied more n k is_front same is_rest same' is_copied is_new =
+    is_new
+    ∙ ap (λ it. it ++ rest') (same ∙ is_front)
+    ∙ ap (λ it. take n now ++ it) (same' ∙ is_copied ∙ ap (λ it. more ++ drop k it) is_rest)
+
+-- ---- Writing
+
+pub group-step : (u : Bool) (list now one two old front back group : List ℕ) (i next : ℕ)
+    → next ≡ i + 16
+    → i + 16 ≤ length list
+    → now ≡ digits u (take i list) ++ drop (2 * i) old
+    → one ≡ take (2 * i) now ++ (front ++ drop 16 (drop (2 * i) now))
+    → two ≡ take (2 * i + 16) one ++ (back ++ drop 16 (drop (2 * i + 16) one))
+    → front ++ back ≡ digits u group
+    → length front ≡ 16
+    → length back ≡ 16
+    → group ≡ take 16 (drop i list)
+    → (next ≤ length list) × (two ≡ digits u (take next list) ++ drop (2 * next) old)
+group-step u list now one two old front back group i next is_next fits is is_one is_two both size_front size_back
+  is_group =
+    let done = digits u (take i list) in
+    let size : length done ≡ 2 * i = done-size u list i omega in
+    let first : one ≡ (done ++ front) ++ drop (2 * i + 16) old =
+      put done front old now one (2 * i) 16 size size_front is is_one in
+    let size' : length (done ++ front) ≡ 2 * i + 16 = omega (length-append done front, size, size_front) in
+    let second : two ≡ ((done ++ front) ++ back) ++ drop (2 * i + 16 + 16) old =
+      put (done ++ front) back old one two (2 * i + 16) 16 size' size_back first is_two in
+    let text : (done ++ front) ++ back ≡ digits u (take next list) =
+      append_assoc done front back
+      ∙ ap (λ it. done ++ it) (both ∙ ap (digits u) is_group)
+      ∙ sym (digits-more u list i 16)
+      ∙ ap (λ n. digits u (take n list)) (sym is_next) in
+      (omega,
+      second
+      ∙ ap (λ it. it ++ drop (2 * i + 16 + 16) old) text
+      ∙ ap (λ n. digits u (take next list) ++ drop n old) omega)
+
+pub byte-step : (u : Bool) (list now old : List ℕ) (i next byte a b : ℕ)
+    → next ≡ i + 1
+    → length old ≡ 2 * length list
+    → get_elem? list i ≡ some byte
+    → now ≡ digits u (take i list) ++ drop (2 * i) old
+    → a ≡ digit u (byte / 16)
+    → b ≡ digit u (byte % 16)
+    → (next ≤ length list) × (set (set now (2 * i) a) (2 * i + 1) b ≡ digits u (take next list) ++ drop (2 * next) old)
+byte-step u list now old i next byte a b is_next room at is is_a is_b =
+    let inside : i < length list = at_bound list i at in
+    let done = digits u (take i list) in
+    let size : length done ≡ 2 * i = done-size u list i omega in
+    let first : set now (2 * i) a ≡ (done ++ [ a ]) ++ drop (2 * i + 1) old =
+      put-one done old now a (2 * i) size omega is in
+    let size' : length (done ++ [ a ]) ≡ 2 * i + 1 = omega (length-append done [ a ], size) in
+    let second : set (set now (2 * i) a) (2 * i + 1) b ≡ ((done ++ [ a ]) ++ [ b ]) ++ drop (2 * i + 1 + 1) old =
+      put-one (done ++ [ a ]) old (set now (2 * i) a) b (2 * i + 1) size' omega first in
+    let text : (done ++ [ a ]) ++ [ b ] ≡ digits u (take next list) =
+      append_assoc done [ a ] [ b ]
+      ∙ (λ j. done ++ (is_a j ∷ is_b j ∷ []))
+      ∙ sym (digits-append u (take i list) [ byte ])
+      ∙ ap (digits u) (sym (take_next list i at) ∙ ap (λ n. take n list) (sym is_next)) in
+      (omega,
+      second
+      ∙ ap (λ it. it ++ drop (2 * i + 1 + 1) old) text
+      ∙ ap (λ n. digits u (take next list) ++ drop n old) omega)
+
+pub all-written : (u : Bool) (list now old : List ℕ) (i : ℕ)
+    → length old ≡ 2 * length list
+    → length list ≤ i
+    → now ≡ digits u (take i list) ++ drop (2 * i) old
+    → now ≡ digits u list
+all-written u list now old i room all is =
+    is
+    ∙ (λ j. digits u (take_of_length-le list {i = i} all j) ++ drop_of_length-le old {i = 2 * i} omega j)
+    ∙ append-nil (digits u list)
+
+-- ---- The text is ASCII, so it is valid UTF-8
+
+digit-small : (u : Bool) (v : ℕ) → v < 16 → digit u v < 128
+unfolding digit
+digit-small true v small = grind
+digit-small false v small = grind
+
+digits-ascii : (u : Bool) (list : List ℕ) → AreBytes list → IsAscii (digits u list)
+digits-ascii u [] _ i byte below _ = absurd omega
+digits-ascii u (x ∷ list) fine zero byte _ at =
+    let is : digit u (x / 16) ≡ byte = cc only at in
+    subst (λ n. n < 128) is (digit-small u (x / 16) (omega (fine.0)))
+digits-ascii u (x ∷ list) fine (suc zero) byte _ at =
+    let is : digit u (x % 16) ≡ byte = cc only at in
+    subst (λ n. n < 128) is (digit-small u (x % 16) omega)
+digits-ascii u (x ∷ list) fine (suc (suc i)) byte below at = digits-ascii u list fine.1 i byte omega at
+
+pub each_byte : (list : List ℕ) → ((i byte : ℕ) → get_elem? list i ≡ some byte → byte < 256) → AreBytes list
+each_byte [] _ = tt
+each_byte (x ∷ list) each = (each 0 x refl, each_byte list (λ i byte at. each (suc i) byte at))
+
+pub digits-utf8 : (u : Bool) (list text : List ℕ) → AreBytes list → text ≡ digits u list → IsUtf8 text
+digits-utf8 u list text fine is = subst IsUtf8 (sym is) (utf8_of_ascii (digits u list) (digits-ascii u list fine))

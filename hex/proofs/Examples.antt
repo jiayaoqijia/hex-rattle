@@ -1,0 +1,47 @@
+-- Copyright 2026 The hex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Known texts, to check the spec itself. The proof checker computes them.
+
+from Rattle.hex.specs use decode, decode_exactly, digit, digits, value
+from Rattle.hex.types use InvalidHexCharacter, InvalidStringLength, OddLength
+from RattleGenerated.Prelude use Err, Ok
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- RFC 4648, section 10: BASE16("foobar") = "666F6F626172"
+pub foobar : digits true [ 102, 111, 111, 98, 97, 114 ] ≡ [ 54, 54, 54, 70, 54, 70, 54, 50, 54, 49, 55, 50 ]
+unfolding digit
+foobar = refl
+
+-- The documentation of the Rust crate: encode(vec![1, 2, 3, 15, 16]) is "0102030f10"
+pub small_numbers : digits false [ 1, 2, 3, 15, 16 ] ≡ [ 48, 49, 48, 50, 48, 51, 48, 102, 49, 48 ]
+unfolding digit
+small_numbers = refl
+
+-- "f9B4Ca", in both cases at once
+pub mixed : decode [ 102, 57, 66, 52, 67, 97 ] ≡ Ok [ 249, 180, 202 ]
+unfolding value
+mixed = refl
+
+-- "123"
+pub odd : decode [ 49, 50, 51 ] ≡ Err OddLength
+unfolding value
+odd = refl
+
+-- "66ag", whose `g` is at 3
+pub bad : decode [ 54, 54, 97, 103 ] ≡ Err (InvalidHexCharacter 103 3)
+unfolding value
+bad = refl
+
+-- "foo", where the odd length is found before the `o`
+pub length_first : decode [ 102, 111, 111 ] ≡ Err OddLength
+unfolding value
+length_first = refl
+
+-- "666f6f626172" has six bytes, so it doesn't fit five
+pub too_long :
+    decode_exactly 5 [ 54, 54, 54, 102, 54, 102, 54, 50, 54, 49, 55, 50 ] ≡ Err InvalidStringLength
+unfolding value
+too_long = refl

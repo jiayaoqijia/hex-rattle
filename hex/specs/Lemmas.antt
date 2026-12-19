@@ -1,0 +1,183 @@
+-- Copyright 2026 The hex-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows from the definitions, for callers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Char use to_ascii_lowercase
+from Rattle.hex.specs use AreDigits, bytes, decode, digit, digits, first_bad, read, value
+from Rattle.hex.types use FromHexError, InvalidHexCharacter, OddLength
+from RattleGenerated.Prelude use Err, Ok
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, map, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Every number is a byte.
+abbrev pub AreBytes : List ℕ → Type 0
+AreBytes [] = Unit
+AreBytes (byte ∷ rest) = (byte < 256) × AreBytes rest
+
+-- ---- Encoding
+
+pub length-digits : (u : Bool) (list : List ℕ) → length (digits u list) ≡ 2 * length list
+length-digits u [] = refl
+length-digits u (byte ∷ rest) = omega (length-digits u rest)
+
+-- The text of a whole is that of its parts.
+pub digits-append : (u : Bool) (front back : List ℕ) → digits u (front ++ back) ≡ digits u front ++ digits u back
+digits-append u [] back = refl
+digits-append u (byte ∷ front) back =
+    ap (λ rest. digit u (byte / 16) ∷ digit u (byte % 16) ∷ rest) (digits-append u front back)
+
+pub value-digit : (u : Bool) (v : ℕ) → v < 16 → value (digit u v) ≡ v
+unfolding digit value
+value-digit true v small = grind_qf
+value-digit false v small = grind_qf
+
+-- ---- Decoding undoes encoding
+
+pub bytes-digits : (u : Bool) (list : List ℕ) → AreBytes list → bytes (digits u list) ≡ list
+bytes-digits u [] _ = refl
+bytes-digits u (byte ∷ rest) fine =
+    let here : value (digit u (byte / 16)) * 16 + value (digit u (byte % 16)) ≡ byte =
+      rw (value-digit u (byte / 16) (omega (fine.0)), value-digit u (byte % 16) omega) omega in
+    rw here (ap (λ l. byte ∷ l) (bytes-digits u rest fine.1))
+
+pub digits-good : (u : Bool) (place : ℕ) (list : List ℕ) → AreBytes list → first_bad place (digits u list) ≡ none
+digits-good u place [] _ = refl
+digits-good u place (byte ∷ rest) fine =
+    let high : ltb (value (digit u (byte / 16))) 16 ≡ true =
+      rw (value-digit u (byte / 16) (omega (fine.0))) (grind (fine.0)) in
+    let low : ltb (value (digit u (byte % 16))) 16 ≡ true = rw (value-digit u (byte % 16) omega) grind in
+    rw (high, low) (digits-good u (suc (suc place)) rest fine.1)
+
+pub decode-digits : (u : Bool) (list : List ℕ) → AreBytes list → decode (digits u list) ≡ Ok list
+decode-digits u list fine =
+    let even : eqb (length (digits u list) % 2) 0 ≡ true = rw (length-digits u list) grind in
+    rw (even, digits-good u 0 list fine, bytes-digits u list fine) refl
+
+-- So different bytes have different texts.
+pub digits-injective : (u : Bool) (one other : List ℕ) → AreBytes one → AreBytes other →
+    digits u one ≡ digits u other → one ≡ other
+digits-injective u one other fine fine' same =
+    sym (bytes-digits u one fine) ∙ ap bytes same ∙ bytes-digits u other fine'
+
+-- ---- What decodes, and what doesn't
+
+digits-none : (place : ℕ) (text : List ℕ) → AreDigits text → first_bad place text ≡ none
+digits-none place [] _ = refl
+digits-none place (c ∷ rest) fine =
+    let here : ltb (value c) 16 ≡ true = grind (fine.0) in
+    rw here (digits-none (suc place) rest fine.1)
+
+none-digits : (place : ℕ) (text : List ℕ) → first_bad place text ≡ none → AreDigits text
+none-digits place [] _ = tt
+none-digits place (c ∷ rest) good = go (ltb (value c) 16) refl good (none-digits (suc place) rest)
+  where
+    go : (b : Bool) → ltb (value c) 16 ≡ b
+        → cond b (first_bad (suc place) rest) (some (InvalidHexCharacter c place)) ≡ none
+        → (first_bad (suc place) rest ≡ none → AreDigits rest)
+        → (value c < 16) × AreDigits rest
+    go true small others next = (grind only small, next others)
+    go false _ clash _ = absurd (cc only clash)
+
+-- An even number of digits decodes, and nothing else does.
+pub accepts : (text : List ℕ) → length text % 2 ≡ 0 → AreDigits text → decode text ≡ Ok (bytes text)
+accepts text even fine =
+    let is_even : eqb (length text % 2) 0 ≡ true = grind only even in
+    rw (is_even, digits-none 0 text fine) refl
+
+pub accepted : (text list : List ℕ) → decode text ≡ Ok list
+    → (length text % 2 ≡ 0) × AreDigits text × (list ≡ bytes text)
+accepted text list is = even (eqb (length text % 2) 0) refl is
+  where
+    good : (bad : Option FromHexError) → first_bad 0 text ≡ bad
+        → length text % 2 ≡ 0
+        → elim bad [ none ↦ Ok (bytes text) | some error ↦ Err error ] ≡ Ok list
+        → (length text % 2 ≡ 0) × AreDigits text × (list ≡ bytes text)
+    good none fine is_even same = (is_even, none-digits 0 text fine, cc only same)
+    good (some _) _ _ clash = absurd (cc only clash)
+    even : (b : Bool) → eqb (length text % 2) 0 ≡ b
+        → cond b (read text) (Err OddLength) ≡ Ok list
+        → (length text % 2 ≡ 0) × AreDigits text × (list ≡ bytes text)
+    even true is_even same = good (first_bad 0 text) refl (grind only is_even) same
+    even false _ clash = absurd (cc only clash)
+
+-- What is found to be bad is the first character that isn't a digit, and `place` is where it stands.
+found_bad : (from : ℕ) (text : List ℕ) (c place : ℕ)
+    → first_bad from text ≡ some (InvalidHexCharacter c place)
+    → (i : ℕ) × (place ≡ from + i) × (get_elem? text i ≡ some c) × (16 ≤ value c) × AreDigits (take i text)
+found_bad from [] c place clash = absurd (cc only clash)
+found_bad from (x ∷ rest) c place is = go (ltb (value x) 16) refl is (found_bad (suc from) rest c place)
+  where
+    go : (b : Bool) → ltb (value x) 16 ≡ b
+        → cond b (first_bad (suc from) rest) (some (InvalidHexCharacter x from)) ≡ some (InvalidHexCharacter c place)
+        → (first_bad (suc from) rest ≡ some (InvalidHexCharacter c place)
+          → (i : ℕ) × (place ≡ suc from + i) × (get_elem? rest i ≡ some c) × (16 ≤ value c) × AreDigits (take i rest))
+        → (i : ℕ) × (place ≡ from + i) × (get_elem? (x ∷ rest) i ≡ some c) × (16 ≤ value c)
+          × AreDigits (take i (x ∷ rest))
+    go true small later next =
+        let it : (i : ℕ) × (place ≡ suc from + i) × (get_elem? rest i ≡ some c) × (16 ≤ value c)
+            × AreDigits (take i rest) = next later in
+          (suc it.0, omega (it.1), it.2, it.3, (grind only small, it.4))
+    go false large here _ =
+        let same : InvalidHexCharacter x from ≡ InvalidHexCharacter c place = cc only here in
+        let its_place : from ≡ place = cc only same in
+        let its_c : x ≡ c = cc only same in
+          (0, omega (its_place), ap some its_c, rw (sym its_c) (grind only large), tt)
+
+pub bad_character : (text : List ℕ) (c place : ℕ) → decode text ≡ Err (InvalidHexCharacter c place)
+    → (length text % 2 ≡ 0)
+      × (get_elem? text place ≡ some c)
+      × (16 ≤ value c)
+      × AreDigits (take place text)
+bad_character text c place is = even (eqb (length text % 2) 0) refl is
+  where
+    here : (bad : Option FromHexError) → first_bad 0 text ≡ bad
+        → elim bad [ none ↦ Ok (bytes text) | some error ↦ Err error ] ≡ Err (InvalidHexCharacter c place)
+        → (get_elem? text place ≡ some c) × (16 ≤ value c) × AreDigits (take place text)
+    here none _ clash = absurd (cc only clash)
+    here (some error) found same =
+        let is_error : error ≡ InvalidHexCharacter c place = cc only same in
+        let it : (i : ℕ) × (place ≡ 0 + i) × (get_elem? text i ≡ some c) × (16 ≤ value c) × AreDigits (take i text) =
+          found_bad 0 text c place (found ∙ ap some is_error) in
+        let at : place ≡ it.0 = omega (it.1) in
+          rw at (it.2, it.3, it.4)
+    even : (b : Bool) → eqb (length text % 2) 0 ≡ b
+        → cond b (read text) (Err OddLength) ≡ Err (InvalidHexCharacter c place)
+        → (length text % 2 ≡ 0) × (get_elem? text place ≡ some c) × (16 ≤ value c) × AreDigits (take place text)
+    even true is_even same =
+        let it : (get_elem? text place ≡ some c) × (16 ≤ value c) × AreDigits (take place text) =
+          here (first_bad 0 text) refl same in
+          (grind only is_even, it.0, it.1, it.2)
+    even false _ clash = absurd (cc only clash)
+
+pub odd_length : (text : List ℕ) → length text % 2 ≡ 1 → decode text ≡ Err OddLength
+odd_length text odd =
+    let is_odd : eqb (length text % 2) 0 ≡ false = grind only odd in
+    rw is_odd refl
+
+-- ---- Encoding undoes decoding, but for the case
+
+digit-value : (c : ℕ) → value c < 16 → digit false (value c) ≡ to_ascii_lowercase c
+unfolding digit value
+digit-value c small = grind_qf
+
+pub digits-bytes : (n : ℕ) (text : List ℕ) → length text ≡ 2 * n → AreDigits text
+    → digits false (bytes text) ≡ map to_ascii_lowercase text
+digits-bytes n [] _ _ = refl
+digits-bytes n (_ ∷ []) size _ = absurd omega
+digits-bytes zero (_ ∷ _ ∷ text) size _ = absurd omega
+digits-bytes (suc n) (high ∷ low ∷ text) size fine =
+    let first : (value high * 16 + value low) / 16 ≡ value high = omega (fine.1.0) in
+    let second : (value high * 16 + value low) % 16 ≡ value low = omega (fine.1.0) in
+    rw (first, second, digit-value high fine.0, digit-value low fine.1.0)
+      (ap (λ rest. to_ascii_lowercase high ∷ to_ascii_lowercase low ∷ rest) (digits-bytes n text omega fine.1.1))
+
+pub encode-decoded : (text list : List ℕ) → decode text ≡ Ok list → digits false list ≡ map to_ascii_lowercase text
+encode-decoded text list is =
+    let it : (length text % 2 ≡ 0) × AreDigits text × (list ≡ bytes text) = accepted text list is in
+    ap (digits false) it.2 ∙ digits-bytes (length text / 2) text (omega (it.0)) it.1
